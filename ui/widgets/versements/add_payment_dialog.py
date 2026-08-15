@@ -1,42 +1,47 @@
 # ui/widgets/versements/add_payment_dialog.py
 
+import logging
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QFormLayout, QHBoxLayout, 
-    QPushButton, QDoubleSpinBox, QLineEdit, QMessageBox, 
-    QLabel, QWidget, QComboBox, QApplication, QGroupBox
+    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit,
+    QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QWidget,
+    QFormLayout, QMessageBox, QApplication, QFrame, QTextEdit, QGroupBox,
+    QComboBox, QStackedWidget
 )
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from database.versement import discount_for_target_price
+from PySide6.QtGui import QFont, QColor, QBrush
 
-try:
-    from ui.tools.virtual_numpad import VirtualNumpad
-    from ui.tools.virtual_keyboard import VirtualKeyboardDialog
-except ImportError:
-    pass
+from ui.tools.virtual_numpad import VirtualNumpad
+from ui.tools.virtual_keyboard import VirtualKeyboardDialog
+
 
 class AddPaymentDialog(QDialog):
+    """
+    نافذة إضافة دفعة مالية جديدة لملف عربون مفتوح (Versement / Acompte)
+    مصممة بنظام العرض المنقسم (Split View) المتطابق 100% مع واجهة إنشاء العربون (NewVersementDialog).
+    """
     def __init__(self, manager, versement_id, journee_id, preselected_item_id=None, parent=None):
         super().__init__(parent)
         self.manager = manager
         self.versement_id = versement_id
         self.journee_id = journee_id
         self.preselected_item_id = preselected_item_id
-        
+
         self.is_versement_libre = False
         self.v_data = None
         self.item_prices = {}
         self.item_weights = {}
-        self._poids_deduit_manual = False
-        self._updating_poids_deduit = False
-        self._last_suggested_poids_deduit = 0.0
-        
-        self.setWindowTitle("Ajouter un nouveau versement (Paiement)")
-        self.setMinimumWidth(880) 
-        
+
+        self.setWindowTitle(f"Ajouter un Paiement - Dossier VRS-{self.versement_id:05d}")
+        self.setMinimumSize(1100, 680)
+
         self._load_versement_data()
         self.init_ui()
         self.auto_calculate_poids_deduit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(int((screen.width() - self.width()) / 2), max(20, int((screen.height() - self.height()) / 2)))
 
     def _load_versement_data(self):
         try:
@@ -46,30 +51,30 @@ class AddPaymentDialog(QDialog):
                 if self.v_data.get('type_versement') == 'A_VIDE':
                     self.is_versement_libre = True
                 for item in self.v_data.get('items', []):
-                    versement_item_id = item.get('item_id') or item.get('id')
-                    if versement_item_id:
-                        self.item_prices[versement_item_id] = float(item.get('selling_price') or 0)
-                        self.item_weights[versement_item_id] = float(item.get('weight') or 0)
-        except Exception:
-            pass
+                    item_id = item.get('item_id') or item.get('id')
+                    if item_id:
+                        self.item_prices[item_id] = float(item.get('display_price') or item.get('selling_price') or 0)
+                        self.item_weights[item_id] = float(item.get('display_weight') or item.get('weight') or 0)
+        except Exception as e:
+            logging.error(f"[AddPaymentDialog] Erreur chargement versement: {e}")
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(int((screen.width() - self.width()) / 2), 0)
-
-    def _wrap_with_numpad(self, widget):
+    # ==========================================
+    # دوال مساعدة لإنشاء أزرار لوحات المفاتيح
+    # ==========================================
+    def _wrap_with_numpad(self, widget, allow_decimal=True):
         container = QWidget()
         lay = QHBoxLayout(container)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         lay.addWidget(widget, stretch=1)
+
         btn = QPushButton("🔢")
         btn.setFocusPolicy(Qt.NoFocus)
-        btn.setFixedSize(34, widget.sizeHint().height() or 34)
-        btn.setStyleSheet("background-color: #ecf0f1; border: 1px solid #bdc3c7; border-radius: 4px; font-size: 14px;")
+        btn.setFixedSize(34, 34)
+        btn.setStyleSheet("background-color: #ecf0f1; border: 1px solid #bdc3c7; border-radius: 4px; font-size: 15px;")
         btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(lambda: self._open_numpad(widget))
+        btn.clicked.connect(lambda: self._open_numpad(widget, allow_decimal))
+
         lay.addWidget(btn)
         return container
 
@@ -79,18 +84,23 @@ class AddPaymentDialog(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         lay.addWidget(widget, stretch=1)
+
         btn = QPushButton("⌨️")
         btn.setFocusPolicy(Qt.NoFocus)
-        btn.setFixedSize(34, widget.sizeHint().height() or 34)
-        btn.setStyleSheet("background-color: #ecf0f1; border: 1px solid #bdc3c7; border-radius: 4px; font-size: 14px;")
+        btn.setFixedSize(34, 34)
+        if isinstance(widget, QTextEdit):
+            lay.setAlignment(btn, Qt.AlignTop)
+
+        btn.setStyleSheet("background-color: #ecf0f1; border: 1px solid #bdc3c7; border-radius: 4px; font-size: 15px;")
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda: self._open_vkb(widget))
+
         lay.addWidget(btn)
         return container
 
-    def _open_numpad(self, widget):
+    def _open_numpad(self, widget, allow_decimal):
         widget.setFocus()
-        pad = VirtualNumpad(mode="direct", target_widget=widget, allow_decimal=True, allow_negative=True, parent=self)
+        pad = VirtualNumpad(mode="direct", target_widget=widget, allow_decimal=allow_decimal, allow_negative=True, parent=self)
         pad.exec()
 
     def _open_vkb(self, widget):
@@ -98,275 +108,381 @@ class AddPaymentDialog(QDialog):
         kb = VirtualKeyboardDialog(self)
         kb.show()
 
+    def _styled_lbl(self, text, color="#24313f"):
+        l = QLabel(text)
+        l.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {color};")
+        return l
+
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(10)
-        main_layout.setContentsMargins(15, 12, 15, 12)
+        main_layout = QHBoxLayout(self)
+        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setSpacing(12)
 
-        title = QLabel("Détails de la transaction (Paiement & Déduction)")
-        title.setFont(QFont("", 13, QFont.Bold))
-        title.setAlignment(Qt.AlignCenter)
-        main_layout.addWidget(title)
+        # ==========================================
+        # الجانب الأيسر: معلومات الملف، القطع والسجل (52%)
+        # ==========================================
+        left_panel = QFrame()
+        left_panel.setObjectName("left_panel")
+        left_panel.setStyleSheet("background-color: white; border-radius: 6px; border: 1px solid #dcdde1;")
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(12, 12, 12, 12)
+        left_layout.setSpacing(10)
 
-        top_layout = QHBoxLayout()
-        lbl_dest = QLabel("Paiement destiné à :")
-        lbl_dest.setStyleSheet("font-size: 14px; font-weight: bold;")
+        # 1. بطاقة معلومات الزبون والملف
+        client_name = self.v_data.get('client_name', 'Inconnu') if self.v_data else 'Inconnu'
+        client_phone = str(self.v_data.get('phone') or 'Non renseigné') if self.v_data else ''
+        statut = self.v_data.get('status', 'EN_COURS') if self.v_data else 'EN_COURS'
+        created_at = str(self.v_data.get('created_at', ''))[:10] if self.v_data else ''
+
+        card_info = QFrame()
+        card_info.setStyleSheet("background-color: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: 6px;")
+        card_layout = QVBoxLayout(card_info)
+        card_layout.setContentsMargins(8, 6, 8, 6)
+        card_layout.setSpacing(4)
+
+        lbl_header = QLabel(f"📦 <b>Dossier N° VRS-{self.versement_id:05d}</b> &nbsp;|&nbsp; Date : {created_at} &nbsp;|&nbsp; Statut : <span style='color: #0f8f83;'><b>{statut}</b></span>")
+        lbl_header.setStyleSheet("font-size: 14px; color: #166534;")
+        lbl_client = QLabel(f"👤 <b>Client :</b> {client_name} &nbsp;&nbsp; 📞 <b>Tél :</b> {client_phone}")
+        lbl_client.setStyleSheet("font-size: 13px; color: #1f2937;")
+        card_layout.addWidget(lbl_header)
+        card_layout.addWidget(lbl_client)
+        left_layout.addWidget(card_info)
+
+        # 2. جدول قطع الملف المحجوزة
+        lbl_items = QLabel("💍 Articles du Dossier (Articles réservés)")
+        lbl_items.setStyleSheet("font-size: 14px; font-weight: bold; color: #075f58;")
+        left_layout.addWidget(lbl_items)
+
+        self.table_items = QTableWidget(0, 5)
+        self.table_items.setHorizontalHeaderLabels(["Désignation", "Poids Initial", "Déduit", "Reste", "Prix Estimé"])
+        self.table_items.setStyleSheet("""
+            QTableWidget { background-color: white; font-size: 13px; gridline-color: #eef2f6; }
+            QHeaderView::section { background-color: #0f8f83; color: white; font-weight: bold; padding: 5px; font-size: 12px; border: none; }
+            QTableWidget::item { border-bottom: 1px solid #eef2f6; }
+        """)
+        self.table_items.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_items.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table_items.verticalHeader().setVisible(False)
+
+        header_it = self.table_items.horizontalHeader()
+        header_it.setSectionResizeMode(0, QHeaderView.Stretch)
+        for c in range(1, 5):
+            header_it.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+
+        left_layout.addWidget(self.table_items, stretch=3)
+
+        # 3. سجل الدفعات السابقة
+        lbl_hist = QLabel("📜 Historique des Paiements Enregistrés")
+        lbl_hist.setStyleSheet("font-size: 14px; font-weight: bold; color: #2c3e50; margin-top: 4px;")
+        left_layout.addWidget(lbl_hist)
+
+        self.table_history = QTableWidget(0, 5)
+        self.table_history.setHorizontalHeaderLabels(["Date", "Montant (DA)", "Devise/Casse", "Remise", "Poids Déduit"])
+        self.table_history.setStyleSheet("""
+            QTableWidget { background-color: white; font-size: 12px; gridline-color: #eef2f6; }
+            QHeaderView::section { background-color: #475569; color: white; font-weight: bold; padding: 4px; font-size: 12px; border: none; }
+            QTableWidget::item { border-bottom: 1px solid #eef2f6; }
+        """)
+        self.table_history.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_history.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table_history.verticalHeader().setVisible(False)
+
+        header_hist = self.table_history.horizontalHeader()
+        header_hist.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header_hist.setSectionResizeMode(1, QHeaderView.Stretch)
+        header_hist.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header_hist.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header_hist.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+
+        left_layout.addWidget(self.table_history, stretch=2)
+
+        self._populate_left_panel_tables()
+
+        # ==========================================
+        # الجانب الأيمن: بيانات الدفع والخصم (48%)
+        # ==========================================
+        right_panel = QFrame()
+        right_panel.setFixedWidth(560)
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(10)
+
+        # 1. تحديد القطعة الهدف
+        group_target = QGroupBox("🎯 Destination du Paiement")
+        group_target.setStyleSheet("QGroupBox { font-size: 14px; font-weight: bold; color: #075f58; border: 1px solid #cbd5df; border-radius: 6px; margin-top: 18px; padding-top: 12px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; padding: 0 5px; }")
+        lay_target = QHBoxLayout(group_target)
+        lay_target.setContentsMargins(10, 12, 10, 10)
+
         self.combo_target = QComboBox()
-        self.combo_target.setStyleSheet("padding: 6px; font-size: 14px; font-weight: bold; border: 1px solid #bdc3c7; border-radius: 4px;")
+        self.combo_target.setStyleSheet("font-size: 14px; font-weight: bold; padding: 6px; border: 1px solid #cbd5df; border-radius: 6px;")
         self.combo_target.addItem("📦 Dossier Global (Aucun article spécifique)", None)
         self._populate_target_combo()
         self.combo_target.currentIndexChanged.connect(lambda _: self.auto_calculate_poids_deduit())
-        
-        btn_details = QPushButton("ℹ️ Détails Produit")
-        btn_details.setStyleSheet("background-color: #2980b9; color: white; font-weight: bold; font-size: 14px; padding: 6px 12px; border-radius: 4px;")
+
+        btn_details = QPushButton("ℹ️ Détails")
+        btn_details.setStyleSheet("background-color: #2980b9; color: white; font-weight: bold; font-size: 13px; padding: 6px 12px; border-radius: 6px;")
         btn_details.setCursor(Qt.PointingHandCursor)
         btn_details.clicked.connect(self.show_product_details)
-        
-        top_layout.addWidget(lbl_dest)
-        top_layout.addWidget(self.combo_target, stretch=1)
-        top_layout.addWidget(btn_details)
-        main_layout.addLayout(top_layout)
 
-        columns_layout = QHBoxLayout()
-        columns_layout.setSpacing(15)
+        lay_target.addWidget(self.combo_target, stretch=1)
+        lay_target.addWidget(btn_details)
+        right_layout.addWidget(group_target)
 
-        col1_box = QGroupBox("💵 Montants & Financement")
-        col1_box.setStyleSheet("QGroupBox { font-size: 14px; font-weight: bold; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 6px; margin-top: 18px; padding-top: 12px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; padding: 0 5px; }")
-        form1 = QFormLayout(col1_box)
-        form1.setSpacing(6)
-        form1.setContentsMargins(10, 14, 10, 10)
+        # 2. صندوق الدفع والخصومات (المتطابق تماماً مع NewVersementDialog)
+        group_pay = QGroupBox("💵 Financement, Remise et Acompte")
+        group_pay.setStyleSheet(group_target.styleSheet())
+        pay_layout = QVBoxLayout(group_pay)
+        pay_layout.setContentsMargins(10, 14, 10, 10)
+        pay_layout.setSpacing(10)
 
-        self.inp_montant_da = QDoubleSpinBox()
-        self.inp_montant_da.setRange(-99999999, 99999999)
-        self.inp_montant_da.setStyleSheet("padding: 5px; font-size: 14px; font-weight: bold; color: #c0392b; border: 1px solid #c0392b;" if self.is_versement_libre else "padding: 5px; font-size: 14px; font-weight: bold;")
-        self.inp_montant_da.setSuffix(" DA")
-        self.inp_montant_da.setGroupSeparatorShown(True)
-        self.inp_montant_da.valueChanged.connect(lambda _: self.auto_calculate_poids_deduit())
-        
-        self.inp_tpe = QDoubleSpinBox()
-        self.inp_tpe.setRange(-99999999, 99999999)
-        self.inp_tpe.setSuffix(" TPE (DA)")
-        self.inp_tpe.setGroupSeparatorShown(True)
-        self.inp_tpe.setStyleSheet("padding: 5px; font-size: 14px; font-weight: bold; color: #2980b9;")
-        self.inp_tpe.valueChanged.connect(lambda _: self.auto_calculate_poids_deduit())
-        self.inp_montant_euro = QDoubleSpinBox()
-        self.inp_montant_euro.setRange(-999999, 999999)
-        self.inp_montant_euro.setSuffix(" €")
-        self.inp_montant_euro.setGroupSeparatorShown(True)
-        self.inp_montant_euro.setStyleSheet("padding: 5px; font-size: 13px; font-weight: bold;")
+        # اختيار طريقة الدفع
+        self.combo_method = QComboBox()
+        self.combo_method.addItems([
+            "1 - Paiement en Dinar (Espèces / TPE)",
+            "2 - Paiement en Devise (Euro €)",
+            "3 - Paiement par Or Cassé",
+            "4 - Paiement en Devise (Dollar $)"
+        ])
+        self.combo_method.setStyleSheet("font-size: 14px; font-weight: bold; padding: 6px; border: 2px solid #0f8f83; border-radius: 6px; color: #075f58; background-color: #e8f7f4;")
+        self.combo_method.currentIndexChanged.connect(self.on_payment_method_changed)
+        pay_layout.addWidget(self.combo_method)
 
-        self.inp_taux_change = QDoubleSpinBox()
-        self.inp_taux_change.setRange(0, 99999)
-        self.inp_taux_change.setDecimals(2)
-        self.inp_taux_change.setSuffix(" DA/€")
-        self.inp_taux_change.setStyleSheet("padding: 5px; font-size: 13px;")
+        self.stacked_pay = QStackedWidget()
+        inp_style = "font-size: 14px; font-weight: bold; padding: 5px; border: 1px solid #cbd5df; border-radius: 6px;"
 
-        self.inp_montant_dollar = QDoubleSpinBox()
-        self.inp_montant_dollar.setRange(-999999, 999999)
-        self.inp_montant_dollar.setSuffix(" $")
-        self.inp_montant_dollar.setGroupSeparatorShown(True)
-        self.inp_montant_dollar.setStyleSheet("padding: 5px; font-size: 13px; font-weight: bold;")
+        # --- الصفحة 0: الدينار ---
+        self.page_dinar = QWidget()
+        form_dinar = QFormLayout(self.page_dinar)
+        form_dinar.setContentsMargins(0, 0, 0, 0)
+        form_dinar.setSpacing(6)
+        self.inp_cash = QLineEdit()
+        self.inp_cash.setPlaceholderText("0.00")
+        self.inp_cash.setStyleSheet(inp_style + "color: #27ae60;")
+        self.inp_cash.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
 
-        self.inp_taux_change_dollar = QDoubleSpinBox()
-        self.inp_taux_change_dollar.setRange(0, 99999)
-        self.inp_taux_change_dollar.setDecimals(2)
-        self.inp_taux_change_dollar.setSuffix(" DA/$")
-        self.inp_taux_change_dollar.setStyleSheet("padding: 5px; font-size: 13px;")
+        self.inp_tpe = QLineEdit()
+        self.inp_tpe.setPlaceholderText("0.00")
+        self.inp_tpe.setStyleSheet(inp_style + "color: #2980b9;")
+        self.inp_tpe.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
 
-        self.inp_or_casse = QDoubleSpinBox()
-        self.inp_or_casse.setRange(-10000, 10000)
-        self.inp_or_casse.setSuffix(" g")
-        self.inp_or_casse.setDecimals(3)
-        self.inp_or_casse.setStyleSheet("padding: 5px; font-size: 13px; font-weight: bold; color: #d35400;")
+        form_dinar.addRow(self._styled_lbl("Espèces (Cash) :"), self._wrap_with_numpad(self.inp_cash))
+        form_dinar.addRow(self._styled_lbl("Carte (TPE) :"), self._wrap_with_numpad(self.inp_tpe))
+        self.stacked_pay.addWidget(self.page_dinar)
 
-        self.inp_prix_gramme = QDoubleSpinBox()
-        self.inp_prix_gramme.setRange(0, 99999)
-        self.inp_prix_gramme.setSuffix(" DA/g")
-        self.inp_prix_gramme.setGroupSeparatorShown(True)
-        self.inp_prix_gramme.setStyleSheet("padding: 5px; font-size: 13px;")
+        # --- الصفحة 1: الأورو ---
+        self.page_euro = QWidget()
+        form_euro = QFormLayout(self.page_euro)
+        form_euro.setContentsMargins(0, 0, 0, 0)
+        form_euro.setSpacing(6)
+        self.inp_euro = QLineEdit()
+        self.inp_euro.setPlaceholderText("Montant €")
+        self.inp_euro.setStyleSheet(inp_style + "color: #d35400;")
+        self.inp_taux_change = QLineEdit()
+        self.inp_taux_change.setPlaceholderText("Ex: 240")
+        self.inp_taux_change.setStyleSheet(inp_style + "color: #7f8c8d;")
+        self.inp_euro_da = QLineEdit()
+        self.inp_euro_da.setPlaceholderText("Valeur en DA")
+        self.inp_euro_da.setStyleSheet(inp_style + "color: white; background-color: #27ae60;")
+        self.inp_euro_da.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
 
-        # ربط الحقول بالمساعد الحسابي التلقائي
-        self.inp_montant_euro.valueChanged.connect(lambda _: self.calc_montant_da_eq())
-        self.inp_taux_change.valueChanged.connect(lambda _: self.calc_montant_da_eq())
-        self.inp_montant_dollar.valueChanged.connect(lambda _: self.calc_montant_da_eq())
-        self.inp_taux_change_dollar.valueChanged.connect(lambda _: self.calc_montant_da_eq())
-        self.inp_or_casse.valueChanged.connect(lambda _: self.calc_montant_da_eq())
-        self.inp_prix_gramme.valueChanged.connect(lambda _: self.calc_montant_da_eq())
+        self.inp_euro.textChanged.connect(self.calc_euro_eq)
+        self.inp_taux_change.textChanged.connect(self.calc_euro_eq)
 
-        form1.addRow("Montant payé (DA) :", self._wrap_with_numpad(self.inp_montant_da))
-        form1.addRow("TPE (DA) :", self._wrap_with_numpad(self.inp_tpe))
-        form1.addRow("Montant payé (€) :", self._wrap_with_numpad(self.inp_montant_euro))
-        form1.addRow("Taux de change (€) :", self._wrap_with_numpad(self.inp_taux_change))
-        form1.addRow("Montant payé ($) :", self._wrap_with_numpad(self.inp_montant_dollar))
-        form1.addRow("Taux de change ($) :", self._wrap_with_numpad(self.inp_taux_change_dollar))
-        form1.addRow("Or cassé reçu (Casse) :", self._wrap_with_numpad(self.inp_or_casse))
-        form1.addRow("Prix du gramme du jour :", self._wrap_with_numpad(self.inp_prix_gramme))
-        
-        columns_layout.addWidget(col1_box, stretch=1)
+        form_euro.addRow(self._styled_lbl("Montant (€) :"), self._wrap_with_numpad(self.inp_euro))
+        form_euro.addRow(self._styled_lbl("Taux (DA/€) :"), self._wrap_with_numpad(self.inp_taux_change))
+        form_euro.addRow(self._styled_lbl("Équiv (DA) :", color="#27ae60"), self._wrap_with_numpad(self.inp_euro_da))
+        self.stacked_pay.addWidget(self.page_euro)
 
-        # ─── العمود الثاني: التخفيضات، الخصم، الملاحظات والملخص ───
-        col2_layout = QVBoxLayout()
-        col2_layout.setSpacing(8)
-        
-        col2_box = QGroupBox("🎁 Remise & Déductions (Poids)")
-        col2_box.setStyleSheet("QGroupBox { font-size: 14px; font-weight: bold; color: #075f58; border: 1px solid #bdc3c7; border-radius: 6px; margin-top: 18px; padding-top: 12px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; padding: 0 5px; }")
-        form2 = QFormLayout(col2_box)
-        form2.setSpacing(6)
-        form2.setContentsMargins(10, 14, 10, 10)
+        # --- الصفحة 2: الذهب المكسر ---
+        self.page_casse = QWidget()
+        form_casse = QFormLayout(self.page_casse)
+        form_casse.setContentsMargins(0, 0, 0, 0)
+        form_casse.setSpacing(6)
+        self.inp_oc = QLineEdit()
+        self.inp_oc.setPlaceholderText("Poids (g)")
+        self.inp_oc.setStyleSheet(inp_style + "color: #8e44ad;")
+        self.inp_prix_g_casse = QLineEdit()
+        self.inp_prix_g_casse.setPlaceholderText("Prix/g")
+        self.inp_prix_g_casse.setStyleSheet(inp_style + "color: #7f8c8d;")
+        self.inp_casse_da = QLineEdit()
+        self.inp_casse_da.setPlaceholderText("Valeur en DA")
+        self.inp_casse_da.setStyleSheet(inp_style + "color: white; background-color: #27ae60;")
+        self.inp_casse_da.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
 
-        # أزرار المساعدة الذكية للتخفيضات (Discount Assistant Tools)
+        self.inp_oc.textChanged.connect(self.calc_casse_eq)
+        self.inp_prix_g_casse.textChanged.connect(self.calc_casse_eq)
+
+        form_casse.addRow(self._styled_lbl("Poids Cassé :"), self._wrap_with_numpad(self.inp_oc))
+        form_casse.addRow(self._styled_lbl("Prix (DA/g) :"), self._wrap_with_numpad(self.inp_prix_g_casse))
+        form_casse.addRow(self._styled_lbl("Équiv (DA) :", color="#27ae60"), self._wrap_with_numpad(self.inp_casse_da))
+        self.stacked_pay.addWidget(self.page_casse)
+
+        # --- الصفحة 3: الدولار ---
+        self.page_dollar = QWidget()
+        form_dollar = QFormLayout(self.page_dollar)
+        form_dollar.setContentsMargins(0, 0, 0, 0)
+        form_dollar.setSpacing(6)
+        self.inp_dollar = QLineEdit()
+        self.inp_dollar.setPlaceholderText("Montant $")
+        self.inp_dollar.setStyleSheet(inp_style + "color: #16a085;")
+        self.inp_taux_change_dollar = QLineEdit()
+        self.inp_taux_change_dollar.setPlaceholderText("Ex: 220")
+        self.inp_taux_change_dollar.setStyleSheet(inp_style + "color: #7f8c8d;")
+        self.inp_dollar_da = QLineEdit()
+        self.inp_dollar_da.setPlaceholderText("Valeur en DA")
+        self.inp_dollar_da.setStyleSheet(inp_style + "color: white; background-color: #27ae60;")
+        self.inp_dollar_da.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
+
+        self.inp_dollar.textChanged.connect(self.calc_dollar_eq)
+        self.inp_taux_change_dollar.textChanged.connect(self.calc_dollar_eq)
+
+        form_dollar.addRow(self._styled_lbl("Montant ($) :"), self._wrap_with_numpad(self.inp_dollar))
+        form_dollar.addRow(self._styled_lbl("Taux (DA/$) :"), self._wrap_with_numpad(self.inp_taux_change_dollar))
+        form_dollar.addRow(self._styled_lbl("Équiv (DA) :", color="#27ae60"), self._wrap_with_numpad(self.inp_dollar_da))
+        self.stacked_pay.addWidget(self.page_dollar)
+
+        pay_layout.addWidget(self.stacked_pay)
+
+        # أزرار المساعدة في التخفيضات (Discount Tools)
         lbl_remise_tools = QLabel("🛠️ Outils d'aide Remise :")
         lbl_remise_tools.setStyleSheet("font-size: 12px; font-weight: bold; color: #7f8c8d;")
-        
-        remise_buttons_layout = QHBoxLayout()
+        pay_layout.addWidget(lbl_remise_tools)
+
+        remise_btns_layout = QHBoxLayout()
+        remise_btns_layout.setSpacing(6)
+
         btn_pct = QPushButton("🧮 Remise (%)")
-        btn_pct.setStyleSheet("background-color: #34495e; color: white; padding: 5px; font-weight: bold; border-radius: 4px; font-size: 12px;")
+        btn_pct.setStyleSheet("background-color: #34495e; color: white; padding: 6px; font-weight: bold; border-radius: 4px; font-size: 12px;")
         btn_pct.setCursor(Qt.PointingHandCursor)
         btn_pct.clicked.connect(self.open_discount_pct)
-        
-        btn_arrondi = QPushButton("🏷️ Arrondi / Solde")
-        btn_arrondi.setStyleSheet("background-color: #8e44ad; color: white; padding: 5px; font-weight: bold; border-radius: 4px; font-size: 12px;")
-        btn_arrondi.setCursor(Qt.PointingHandCursor)
-        btn_arrondi.clicked.connect(self.open_discount_arrondi)
-        btn_ppg = QPushButton("Prix/g Target")
-        btn_ppg.setStyleSheet("background-color: #8e44ad; color: white; padding: 5px; font-weight: bold; border-radius: 4px; font-size: 12px;")
+
+        btn_final = QPushButton("🏷️ Prix Final")
+        btn_final.setStyleSheet("background-color: #2980b9; color: white; padding: 6px; font-weight: bold; border-radius: 4px; font-size: 12px;")
+        btn_final.setCursor(Qt.PointingHandCursor)
+        btn_final.clicked.connect(self.open_discount_final_price)
+
+        btn_ppg = QPushButton("⚖️ Prix/g Target")
+        btn_ppg.setStyleSheet("background-color: #8e44ad; color: white; padding: 6px; font-weight: bold; border-radius: 4px; font-size: 12px;")
         btn_ppg.setCursor(Qt.PointingHandCursor)
         btn_ppg.clicked.connect(self.open_discount_price_per_gram)
-        
-        remise_buttons_layout.addWidget(btn_pct)
-        remise_buttons_layout.addWidget(btn_arrondi)
-        remise_buttons_layout.addWidget(btn_ppg)
-        form2.addRow(lbl_remise_tools, remise_buttons_layout)
 
-        self.inp_remise_da = QDoubleSpinBox()
-        self.inp_remise_da.setRange(0, 99999999)
-        self.inp_remise_da.setSuffix(" DA")
-        self.inp_remise_da.setGroupSeparatorShown(True)
-        self.inp_remise_da.setStyleSheet("padding: 5px; font-size: 14px; font-weight: bold; color: #8e44ad;")
-        self.inp_remise_da.valueChanged.connect(lambda _: self.auto_calculate_poids_deduit())
+        remise_btns_layout.addWidget(btn_pct)
+        remise_btns_layout.addWidget(btn_final)
+        remise_btns_layout.addWidget(btn_ppg)
+        pay_layout.addLayout(remise_btns_layout)
 
-        self.inp_poids_deduit = QDoubleSpinBox()
-        self.inp_poids_deduit.setRange(-10000, 10000)
-        self.inp_poids_deduit.setSuffix(" g")
-        self.inp_poids_deduit.setDecimals(3)
-        self.inp_poids_deduit.setStyleSheet("padding: 5px; font-size: 14px; font-weight: bold; color: white; background-color: #2c3e50;")
-        self.inp_poids_deduit.valueChanged.connect(self._on_poids_deduit_changed)
+        form_deduct = QFormLayout()
+        form_deduct.setSpacing(6)
 
-        self.lbl_poids_suggestion = QLabel("Suggestion: 0.000 g")
-        self.lbl_poids_suggestion.setStyleSheet("font-size: 12px; font-weight: bold; color: #075f58;")
-        self.btn_apply_poids_suggestion = QPushButton("Appliquer")
-        self.btn_apply_poids_suggestion.setCursor(Qt.PointingHandCursor)
-        self.btn_apply_poids_suggestion.setStyleSheet("background-color: #0f8f83; color: white; padding: 4px 8px; font-weight: bold; border-radius: 4px; font-size: 12px;")
-        self.btn_apply_poids_suggestion.clicked.connect(self.apply_poids_suggestion)
-        poids_suggestion_layout = QHBoxLayout()
-        poids_suggestion_layout.setContentsMargins(0, 0, 0, 0)
-        poids_suggestion_layout.setSpacing(6)
-        poids_suggestion_layout.addWidget(self.lbl_poids_suggestion, stretch=1)
-        poids_suggestion_layout.addWidget(self.btn_apply_poids_suggestion)
+        self.inp_remise_da = QLineEdit()
+        self.inp_remise_da.setPlaceholderText("Ex: 5000.00")
+        self.inp_remise_da.setStyleSheet("font-size: 14px; font-weight: bold; padding: 5px; color: #8e44ad; border: 1px solid #8e44ad; border-radius: 6px;")
+        self.inp_remise_da.textChanged.connect(lambda _: self.auto_calculate_poids_deduit())
+
+        self.inp_poids_deduit = QLineEdit()
+        self.inp_poids_deduit.setPlaceholderText("Ex: 5.200")
+        self.inp_poids_deduit.setStyleSheet("font-size: 14px; font-weight: bold; padding: 5px; color: white; background-color: #c0392b; border-radius: 6px;")
+        self.inp_poids_deduit.textChanged.connect(self.update_dynamic_summary)
 
         self.inp_notes = QLineEdit()
         self.inp_notes.setPlaceholderText("Notes ou observations...")
-        self.inp_notes.setStyleSheet("padding: 5px; font-size: 13px;")
+        self.inp_notes.setStyleSheet("font-size: 13px; padding: 5px; border: 1px solid #cbd5df; border-radius: 6px;")
 
-        form2.addRow("Remise accordée (DA) :", self._wrap_with_numpad(self.inp_remise_da))
-        form2.addRow("Poids à DÉDUIRE (g) :", self._wrap_with_numpad(self.inp_poids_deduit))
-        form2.addRow("", poids_suggestion_layout)
-        form2.addRow("Notes :", self._wrap_with_keyboard(self.inp_notes))
-        col2_layout.addWidget(col2_box)
+        form_deduct.addRow(self._styled_lbl("🎁 Remise (DA) :", color="#8e44ad"), self._wrap_with_numpad(self.inp_remise_da))
+        form_deduct.addRow(self._styled_lbl("⚖️ Poids DÉDUIT (g):", color="#c0392b"), self._wrap_with_numpad(self.inp_poids_deduit))
+        form_deduct.addRow(self._styled_lbl("Notes :"), self._wrap_with_keyboard(self.inp_notes))
+        pay_layout.addLayout(form_deduct)
 
-        # العرض الديناميكي للصافي المباشر بالجرام والدينار والنسبة المئوية
-        self.summary_box = QGroupBox("📊 Impact du Paiement sur le Dossier (Reste en Grammes)")
-        self.summary_box.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 6px; background-color: #f8f9fa; margin-top: 18px; padding-top: 12px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; padding: 0 5px; }")
+        # العرض الديناميكي للصافي المباشر
+        self.summary_box = QGroupBox("📊 Aperçu Instantané (Reste en Grammes)")
+        self.summary_box.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 6px; background-color: #f8f9fa; margin-top: 14px; padding-top: 10px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; padding: 0 5px; }")
         sum_layout = QFormLayout(self.summary_box)
-        sum_layout.setContentsMargins(10, 10, 10, 10)
-        sum_layout.setSpacing(6)
-        
+        sum_layout.setContentsMargins(8, 8, 8, 8)
+        sum_layout.setSpacing(4)
+
+        self.lbl_summary_brut = QLabel("0.00 DA (0.00 g)")
+        self.lbl_summary_brut.setStyleSheet("font-size: 13px; font-weight: bold; color: #7f8c8d;")
+
+        self.lbl_summary_remise = QLabel("0.00 DA")
+        self.lbl_summary_remise.setStyleSheet("font-size: 13px; font-weight: bold; color: #c0392b;")
+
+        self.lbl_summary_paye = QLabel("0.00 DA")
+        self.lbl_summary_paye.setStyleSheet("font-size: 13px; font-weight: bold; color: #27ae60;")
+
         self.lbl_summary_reste = QLabel("0.00 g")
-        self.lbl_summary_reste.setStyleSheet("font-size: 13px; font-weight: bold; color: #c0392b;")
-        
-        self.lbl_summary_current = QLabel("0.00 DA")
-        self.lbl_summary_current.setStyleSheet("font-size: 13px; font-weight: bold; color: #27ae60;")
-        
-        self.lbl_summary_nouveau = QLabel("0.00 g")
-        self.lbl_summary_nouveau.setStyleSheet("font-size: 16px; font-weight: bold; color: #c0392b;")
-        
-        sum_layout.addRow(QLabel("Reste Actuel (Avant) :"), self.lbl_summary_reste)
-        sum_layout.addRow(QLabel("Paiement + Remise :"), self.lbl_summary_current)
-        sum_layout.addRow(QLabel("Nouveau Reste Final :"), self.lbl_summary_nouveau)
-        col2_layout.addWidget(self.summary_box)
-        col2_layout.addStretch()
+        self.lbl_summary_reste.setStyleSheet("font-size: 16px; font-weight: bold; color: #c0392b;")
 
-        columns_layout.addLayout(col2_layout, stretch=1)
-        main_layout.addLayout(columns_layout)
+        sum_layout.addRow(self._styled_lbl("Total Initial Média :"), self.lbl_summary_brut)
+        sum_layout.addRow(self._styled_lbl("Remise Appliquée :"), self.lbl_summary_remise)
+        sum_layout.addRow(self._styled_lbl("Acompte Versé :", color="#27ae60"), self.lbl_summary_paye)
+        sum_layout.addRow(self._styled_lbl("Reste Final :", color="#c0392b"), self.lbl_summary_reste)
 
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        self.btn_cancel = QPushButton("Annuler")
-        self.btn_cancel.setStyleSheet("background-color: #e74c3c; color: white; padding: 8px 25px; font-size: 14px; font-weight: bold; border-radius: 4px;")
+        pay_layout.addWidget(self.summary_box)
+        right_layout.addWidget(group_pay)
+        right_layout.addStretch()
+
+        # أزرار الحفظ والإلغاء
+        buttons_row = QHBoxLayout()
+        self.btn_cancel = QPushButton("Fermer")
+        self.btn_cancel.setStyleSheet("background-color: #fff5f3; border: 1px solid #e66f61; color: #be3528; font-weight: bold; font-size: 14px; padding: 10px 20px; border-radius: 6px;")
+        self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.clicked.connect(self.reject)
-        
-        self.btn_save = QPushButton("Enregistrer le versement")
-        self.btn_save.setStyleSheet("background-color: #27ae60; color: white; padding: 8px 25px; font-size: 14px; font-weight: bold; border-radius: 4px;")
-        self.btn_save.clicked.connect(self.save_payment)
 
-        btn_layout.addWidget(self.btn_cancel)
-        btn_layout.addWidget(self.btn_save)
-        main_layout.addLayout(btn_layout)
+        self.btn_confirm = QPushButton("🔒 Enregistrer le Paiement")
+        self.btn_confirm.setStyleSheet("background-color: #0f8f83; color: white; font-weight: bold; font-size: 15px; padding: 10px 20px; border-radius: 6px; border: none;")
+        self.btn_confirm.setCursor(Qt.PointingHandCursor)
+        self.btn_confirm.clicked.connect(self.save_payment)
 
-    def calc_montant_da_eq(self):
-        try:
-            euro = self.inp_montant_euro.value()
-            taux_euro = self.inp_taux_change.value()
-            dollar = self.inp_montant_dollar.value()
-            taux_dollar = self.inp_taux_change_dollar.value()
-            oc = self.inp_or_casse.value()
-            prix_g = self.inp_prix_gramme.value()
-            
-            total_da = (euro * taux_euro) + (dollar * taux_dollar) + (oc * prix_g)
-            if total_da != 0:
-                self.inp_montant_da.blockSignals(True)
-                self.inp_montant_da.setValue(total_da)
-                self.inp_montant_da.blockSignals(False)
-                self.auto_calculate_poids_deduit()
-        except Exception:
-            pass
+        buttons_row.addWidget(self.btn_cancel)
+        buttons_row.addWidget(self.btn_confirm, stretch=1)
+        right_layout.addLayout(buttons_row)
 
-    def _get_active_unit_price_per_gram(self):
+        main_layout.addWidget(left_panel, stretch=52)
+        main_layout.addWidget(right_panel, stretch=48)
+
+        self.on_payment_method_changed(0)
+        self.inp_cash.setFocus()
+
+    def on_payment_method_changed(self, index):
+        self.stacked_pay.setCurrentIndex(index)
+        self.auto_calculate_poids_deduit()
+
+    # ========================================================
+    # أدوات المساعدة في التخفيضات (Discount Tools - نفس طريقة NewVersementDialog)
+    # ========================================================
+    def _get_price_per_gram_context(self):
+        """إرجاع سعر الغرام والوزن المتاح للهدف المحدد (سواء ملف ككل أو قطعة محددة)"""
         selected_item_id = self.combo_target.currentData()
         if selected_item_id and selected_item_id in self.item_prices and selected_item_id in self.item_weights:
-            item_amount = float(self.item_prices[selected_item_id] or 0)
+            item_price = float(self.item_prices[selected_item_id] or 0)
             item_weight = float(self.item_weights[selected_item_id] or 0)
-            if item_amount > 0 and item_weight > 0:
-                return item_amount / item_weight
+            if item_price > 0 and item_weight > 0:
+                unit_ppg = item_price / item_weight
+                deductions = sum(
+                    float(p.get('poids_deduit_g') or 0)
+                    for p in (self.v_data.get('payments', []) if self.v_data else [])
+                    if p.get('versement_item_id') == selected_item_id
+                )
+                rem_weight = max(0.0, item_weight - deductions)
+                return unit_ppg, rem_weight
+
         if self.v_data:
             total_est = float(self.v_data.get('total_estimated_price_da') or 0)
             total_weight = float(self.v_data.get('total_weight_g') or 0)
             if total_est > 0 and total_weight > 0:
-                return total_est / total_weight
-        return 0.0
+                unit_ppg = total_est / total_weight
+                rem_weight = float(self.v_data.get('reste_poids_g') or 0)
+                return unit_ppg, rem_weight
+        return 0.0, 0.0
 
     def _get_active_base_amount(self):
-        return self._get_active_base_weight() * self._get_active_unit_price_per_gram()
-
-    def _get_active_base_weight(self):
-        selected_item_id = self.combo_target.currentData() 
-        if selected_item_id and selected_item_id in self.item_weights:
-            w = self.item_weights[selected_item_id]
-            deductions = sum(float(p.get('poids_deduit_g') or 0) for p in (self.v_data.get('payments', []) if self.v_data else []) if p.get('versement_item_id') == selected_item_id)
-            return max(0.0, w - deductions)
-        elif self.v_data:
-            return float(self.v_data.get('reste_poids_g', 0))
-        return 0.0
+        unit_ppg, rem_weight = self._get_price_per_gram_context()
+        return rem_weight * unit_ppg
 
     def open_discount_pct(self):
         base_amount = self._get_active_base_amount()
         if base_amount <= 0:
             QMessageBox.warning(self, "Erreur", "Aucune base de prix estimé disponible pour calculer la remise.")
-            return
-        
-        current_pay = self.inp_montant_da.value() + self.inp_tpe.value()
-        if current_pay <= 0:
-            QMessageBox.warning(self, "Erreur", "Veuillez saisir le montant payé d'abord pour calculer la remise sur cette avance.")
             return
 
         pad = VirtualNumpad(title="Saisir la Remise (%)", mode="dialog", allow_decimal=True, allow_negative=False, parent=self)
@@ -374,50 +490,37 @@ class AddPaymentDialog(QDialog):
             val = pad.get_value()
             if val:
                 pct = float(val)
-                if 0 <= pct < 100:
-                    gross_value = current_pay / (1 - pct / 100.0)
-                    remise_val = gross_value - current_pay
-                    self.inp_remise_da.setValue(remise_val)
+                if 0 <= pct <= 100:
+                    remise_val = base_amount * (pct / 100.0)
+                    self.inp_remise_da.setText(f"{remise_val:.2f}")
                 else:
-                    QMessageBox.warning(self, "Erreur", "Le pourcentage doit être entre 0 et 99.")
+                    QMessageBox.warning(self, "Erreur", "Le pourcentage doit être entre 0 et 100.")
 
-    def open_discount_arrondi(self):
+    def open_discount_final_price(self):
         base_amount = self._get_active_base_amount()
         if base_amount <= 0:
-            QMessageBox.warning(self, "Erreur", "Aucun montant estimé disponible à solder ou arrondir.")
+            QMessageBox.warning(self, "Erreur", "Aucune base de prix estimé disponible pour calculer la remise.")
             return
-        
-        current_pay = self.inp_montant_da.value() + self.inp_tpe.value()
-        montant_actuel = max(0.0, base_amount - current_pay)
-        
-        pad = VirtualNumpad(title="Saisir le montant cible en DA", mode="dialog", allow_decimal=True, allow_negative=False, initial_value=montant_actuel, parent=self)
+
+        pad = VirtualNumpad(title="Saisir le Prix Final (DA)", mode="dialog", allow_decimal=True, allow_negative=False, parent=self)
         if pad.exec() == QDialog.Accepted:
             val = pad.get_value()
             if val:
-                cible = float(val)
-                if 0 <= cible <= base_amount:
-                    remise_needed = base_amount - current_pay - cible
-                    if remise_needed >= 0:
-                        self.inp_remise_da.setValue(remise_needed)
-                    else:
-                        QMessageBox.warning(self, "Erreur", "Le paiement actuel dépasse déjà le montant cible.")
+                final_price = float(val)
+                if 0 <= final_price <= base_amount:
+                    remise_val = base_amount - final_price
+                    self.inp_remise_da.setText(f"{remise_val:.2f}")
                 else:
-                    QMessageBox.warning(self, "Erreur", f"Le montant cible doit être entre 0 et {base_amount:,.2f} DA.")
-
-    def _get_price_per_gram_context(self):
-        unit_ppg = self._get_active_unit_price_per_gram()
-        rem_weight = self._get_active_base_weight()
-        return unit_ppg, rem_weight
+                    QMessageBox.warning(self, "Erreur", f"Le prix final doit être entre 0 et {base_amount:,.2f} DA.")
 
     def open_discount_price_per_gram(self):
-        current_ppg, available_weight = self._get_price_per_gram_context()
-        if current_ppg <= 0 or available_weight <= 0:
-            QMessageBox.warning(self, "Erreur", "Aucun article actif avec prix et poids restants n'est disponible pour calculer la remise.")
+        current_ppg, base_weight = self._get_price_per_gram_context()
+        if current_ppg <= 0 or base_weight <= 0:
+            QMessageBox.warning(self, "Erreur", "Aucun prix/poids disponible pour calculer la remise.")
             return
 
-        from ui.tools.virtual_numpad import VirtualNumpad
         pad = VirtualNumpad(
-            title=f"Saisir le prix/g (actuel: {current_ppg:,.2f} DA/g)",
+            title=f"Saisir le prix/g avec aide (actuel: {current_ppg:,.2f} DA/g)",
             mode="dialog",
             allow_decimal=True,
             allow_negative=False,
@@ -429,75 +532,132 @@ class AddPaymentDialog(QDialog):
             if value:
                 target_ppg = float(value)
                 if target_ppg <= 0:
-                    QMessageBox.warning(self, "Erreur", "Le prix/g cible doit etre superieur a 0.")
+                    QMessageBox.warning(self, "Erreur", "Le prix/g cible doit être supérieur à 0.")
                     return
                 target_ppg = min(target_ppg, current_ppg)
-                current_pay = self.inp_montant_da.value() + self.inp_tpe.value()
-                weight_target = (current_pay / target_ppg) if current_pay > 0 and target_ppg > 0 else available_weight
-                weight_target = min(weight_target, available_weight)
-                remise_value = max(0.0, (current_ppg - target_ppg) * weight_target)
-                self.inp_remise_da.setValue(remise_value)
-
-    def _calculate_poids_suggestion(self):
-        unit_ppg = self._get_active_unit_price_per_gram()
-        base_weight = self._get_active_base_weight()
-        if unit_ppg <= 0 or base_weight <= 0:
-            return 0.0
-
-        current_pay = self.inp_montant_da.value() + self.inp_tpe.value()
-        remise = self.inp_remise_da.value()
-        
-        total_payment_value = current_pay + remise
-        poids_suggested = total_payment_value / unit_ppg
-
-        if poids_suggested > base_weight:
-            return base_weight
-        return poids_suggested
-
-    def _set_poids_deduit_value(self, value):
-        self._updating_poids_deduit = True
-        self.inp_poids_deduit.blockSignals(True)
-        self.inp_poids_deduit.setValue(value)
-        self.inp_poids_deduit.blockSignals(False)
-        self._updating_poids_deduit = False
-
-    def _on_poids_deduit_changed(self, _value):
-        if not self._updating_poids_deduit:
-            self._poids_deduit_manual = True
-        self.update_dynamic_summary()
-
-    def apply_poids_suggestion(self):
-        self._poids_deduit_manual = False
-        self._set_poids_deduit_value(self._last_suggested_poids_deduit)
-        self.btn_apply_poids_suggestion.setEnabled(False)
-        self.update_dynamic_summary()
+                remise_value = max(0.0, (current_ppg - target_ppg) * base_weight)
+                self.inp_remise_da.setText(f"{remise_value:.2f}")
 
     def auto_calculate_poids_deduit(self):
-        """مساعد في الحساب: يكتب تلقائياً الوزن المقتنى بالجرام ويسمح للمستخدم بالتعديل اليدوي كأداة مساعدة"""
-        suggested = self._calculate_poids_suggestion()
-        self._last_suggested_poids_deduit = suggested
-        self.lbl_poids_suggestion.setText(f"Suggestion: {suggested:,.3f} g")
-        self.btn_apply_poids_suggestion.setEnabled(abs(suggested - self.inp_poids_deduit.value()) > 0.0005)
-        if not self._poids_deduit_manual:
-            self._set_poids_deduit_value(suggested)
+        """الحساب التلقائي اللحظي للوزن المقتنى بناءً على الدفعة والتخفيض وسعر الغرام (نفس طريقة NewVersementDialog)"""
+        unit_ppg, base_weight = self._get_price_per_gram_context()
+
+        try:
+            remise = float(self.inp_remise_da.text() or 0)
+        except Exception:
+            remise = 0.0
+
+        method_idx = self.combo_method.currentIndex()
+        acompte_da = 0.0
+        if method_idx == 0:
+            try: cash = float(self.inp_cash.text() or 0)
+            except Exception: cash = 0.0
+            try: tpe = float(self.inp_tpe.text() or 0)
+            except Exception: tpe = 0.0
+            acompte_da = cash + tpe
+        elif method_idx == 1:
+            try: acompte_da = float(self.inp_euro_da.text() or 0)
+            except Exception: acompte_da = 0.0
+        elif method_idx == 2:
+            try: acompte_da = float(self.inp_casse_da.text() or 0)
+            except Exception: acompte_da = 0.0
+        elif method_idx == 3:
+            try: acompte_da = float(self.inp_dollar_da.text() or 0)
+            except Exception: acompte_da = 0.0
+
+        if unit_ppg > 0 and base_weight > 0:
+            total_payment_value = acompte_da + remise
+            poids_auto = (total_payment_value / unit_ppg) if unit_ppg > 0 else 0.0
+
+            if poids_auto > base_weight:
+                poids_auto = base_weight
+
+            self.inp_poids_deduit.blockSignals(True)
+            self.inp_poids_deduit.setText(f"{poids_auto:.3f}")
+            self.inp_poids_deduit.blockSignals(False)
+        elif base_weight == 0:
+            self.inp_poids_deduit.blockSignals(True)
+            self.inp_poids_deduit.setText("0.000")
+            self.inp_poids_deduit.blockSignals(False)
+
         self.update_dynamic_summary()
 
     def update_dynamic_summary(self):
-        unit_ppg = self._get_active_unit_price_per_gram()
-        base_weight = self._get_active_base_weight()
-        
-        current_pay = self.inp_montant_da.value() + self.inp_tpe.value()
-        remise = self.inp_remise_da.value()
-        poids_deduit = self.inp_poids_deduit.value()
-        
-        montant_reste_avant = base_weight * unit_ppg
-        remise_pct = (remise / montant_reste_avant * 100.0) if montant_reste_avant > 0 else 0.0
-        nouveau_reste_g = max(0.0, base_weight - poids_deduit)
-        montant_nouveau_reste = nouveau_reste_g * unit_ppg
-        
-        self.lbl_summary_reste.setText(f"{base_weight:,.2f} g  (≈ {montant_reste_avant:,.0f} DA)")
-        self.lbl_summary_current.setText(f"{(current_pay + remise):,.2f} DA  [Remise: {remise:,.2f} DA ({remise_pct:.1f}%)]")
-        self.lbl_summary_nouveau.setText(f"{nouveau_reste_g:,.2f} g  (≈ {montant_nouveau_reste:,.0f} DA)")
+        unit_ppg, base_weight = self._get_price_per_gram_context()
+        total_brut = base_weight * unit_ppg
+
+        try: remise = float(self.inp_remise_da.text() or 0)
+        except Exception: remise = 0.0
+
+        try: poids_deduit = float(self.inp_poids_deduit.text() or 0)
+        except Exception: poids_deduit = 0.0
+
+        remise_pct = (remise / total_brut * 100.0) if total_brut > 0 else 0.0
+
+        method_idx = self.combo_method.currentIndex()
+        acompte_da = 0.0
+        if method_idx == 0:
+            try: cash = float(self.inp_cash.text() or 0)
+            except Exception: cash = 0.0
+            try: tpe = float(self.inp_tpe.text() or 0)
+            except Exception: tpe = 0.0
+            acompte_da = cash + tpe
+        elif method_idx == 1:
+            try: acompte_da = float(self.inp_euro_da.text() or 0)
+            except Exception: acompte_da = 0.0
+        elif method_idx == 2:
+            try: acompte_da = float(self.inp_casse_da.text() or 0)
+            except Exception: acompte_da = 0.0
+        elif method_idx == 3:
+            try: acompte_da = float(self.inp_dollar_da.text() or 0)
+            except Exception: acompte_da = 0.0
+
+        reste_g = max(0.0, base_weight - poids_deduit)
+        montant_reste = reste_g * unit_ppg
+
+        self.lbl_summary_brut.setText(f"{total_brut:,.2f} DA  (Base: {base_weight:,.2f} g)")
+        self.lbl_summary_remise.setText(f"- {remise:,.2f} DA ({remise_pct:.1f}%)" if remise > 0 else "0.00 DA")
+        self.lbl_summary_paye.setText(f"{acompte_da:,.2f} DA  (Poids déduit: {poids_deduit:,.2f} g)")
+        self.lbl_summary_reste.setText(f"{reste_g:,.2f} g  (≈ {montant_reste:,.0f} DA)")
+
+    # ========================================================
+    # الحسابات الخاصة بطرق الدفع
+    # ========================================================
+    def calc_euro_eq(self):
+        try:
+            euro = float(self.inp_euro.text() or 0)
+            taux = float(self.inp_taux_change.text() or 0)
+            if euro != 0 and taux > 0:
+                self.inp_euro_da.blockSignals(True)
+                self.inp_euro_da.setText(f"{euro * taux:.2f}")
+                self.inp_euro_da.blockSignals(False)
+                self.auto_calculate_poids_deduit()
+        except Exception:
+            pass
+
+    def calc_dollar_eq(self):
+        try:
+            dollar = float(self.inp_dollar.text() or 0)
+            taux = float(self.inp_taux_change_dollar.text() or 0)
+            if dollar != 0 and taux > 0:
+                self.inp_dollar_da.blockSignals(True)
+                self.inp_dollar_da.setText(f"{dollar * taux:.2f}")
+                self.inp_dollar_da.blockSignals(False)
+                self.auto_calculate_poids_deduit()
+        except Exception:
+            pass
+
+    def calc_casse_eq(self):
+        try:
+            oc = float(self.inp_oc.text() or 0)
+            prix = float(self.inp_prix_g_casse.text() or 0)
+            if oc != 0 and prix > 0:
+                self.inp_casse_da.blockSignals(True)
+                self.inp_casse_da.setText(f"{oc * prix:.2f}")
+                self.inp_casse_da.blockSignals(False)
+                self.auto_calculate_poids_deduit()
+        except Exception:
+            pass
 
     def _populate_target_combo(self):
         try:
@@ -513,7 +673,7 @@ class AddPaymentDialog(QDialog):
                     WHERE vi.versement_id = %s AND vi.item_status = 'EN_COURS'
                 """, (self.versement_id,))
                 items = cursor.fetchall()
-                
+
                 for item in items:
                     self.target_to_inventory[item['id']] = item['inventory_id']
                     w = float(item['weight'] or 0)
@@ -526,12 +686,90 @@ class AddPaymentDialog(QDialog):
                     if item.get('supplier_name'):
                         display_name += f" | Fourn: {item['supplier_name']}"
                     self.combo_target.addItem(f"💍 {display_name}", item['id'])
-                    
+
                     if self.preselected_item_id and item['id'] == self.preselected_item_id:
                         idx = self.combo_target.count() - 1
                         self.combo_target.setCurrentIndex(idx)
         except Exception as e:
-            print(f"Erreur chargement articles combo: {e}")
+            logging.error(f"[AddPaymentDialog] Erreur chargement combo articles: {e}")
+
+    def _populate_left_panel_tables(self):
+        if not self.v_data:
+            return
+
+        # جدول القطع
+        items = self.v_data.get('items', [])
+        payments = self.v_data.get('payments', [])
+        self.table_items.setRowCount(0)
+
+        for i, item in enumerate(items):
+            self.table_items.insertRow(i)
+            desig = item.get('designation', 'Article')
+            w = float(item.get('display_weight') or item.get('weight') or 0)
+            item_id = item.get('item_id') or item.get('id')
+
+            deductions = sum(float(p.get('poids_deduit_g') or 0) for p in payments if p.get('versement_item_id') == item_id)
+            reste = max(0.0, w - deductions)
+            price = float(item.get('display_price') or item.get('selling_price') or 0)
+
+            it_desig = QTableWidgetItem(desig)
+            it_w = QTableWidgetItem(f"{w:.2f} g")
+            it_ded = QTableWidgetItem(f"{deductions:.2f} g")
+            it_reste = QTableWidgetItem(f"{reste:.2f} g")
+            it_price = QTableWidgetItem(f"{price:,.0f} DA")
+
+            for it in [it_w, it_ded, it_reste, it_price]:
+                it.setTextAlignment(Qt.AlignCenter)
+
+            if reste == 0:
+                it_reste.setForeground(QBrush(QColor("#27ae60")))
+            else:
+                it_reste.setForeground(QBrush(QColor("#c0392b")))
+
+            self.table_items.setItem(i, 0, it_desig)
+            self.table_items.setItem(i, 1, it_w)
+            self.table_items.setItem(i, 2, it_ded)
+            self.table_items.setItem(i, 3, it_reste)
+            self.table_items.setItem(i, 4, it_price)
+            self.table_items.setRowHeight(i, 28)
+
+        # جدول سجل الدفعات السابقة
+        self.table_history.setRowCount(0)
+        for i, p in enumerate(payments):
+            self.table_history.insertRow(i)
+            d = p.get('payment_date', '')
+            date_str = d.strftime("%d/%m/%Y") if hasattr(d, 'strftime') else str(d)[:10]
+
+            m_da = float(p.get('montant_da') or 0)
+            m_tpe = float(p.get('tpe_da') or 0)
+            total_da = m_da + m_tpe
+            remise = float(p.get('remise_da') or 0)
+            deduit = float(p.get('poids_deduit_g') or 0)
+
+            devise_parts = []
+            if float(p.get('montant_euro') or 0) > 0:
+                devise_parts.append(f"{float(p.get('montant_euro') or 0):,.0f} €")
+            if float(p.get('montant_dollar') or 0) > 0:
+                devise_parts.append(f"{float(p.get('montant_dollar') or 0):,.0f} $")
+            if float(p.get('or_casse_g') or 0) > 0:
+                devise_parts.append(f"{float(p.get('or_casse_g') or 0):.2f}g casse")
+            devise_str = " | ".join(devise_parts) if devise_parts else "-"
+
+            it_date = QTableWidgetItem(date_str)
+            it_da = QTableWidgetItem(f"{total_da:,.0f} DA" if total_da > 0 else "-")
+            it_dev = QTableWidgetItem(devise_str)
+            it_rem = QTableWidgetItem(f"{remise:,.0f} DA" if remise > 0 else "-")
+            it_ded = QTableWidgetItem(f"{deduit:.2f} g" if deduit > 0 else "-")
+
+            for it in [it_date, it_da, it_dev, it_rem, it_ded]:
+                it.setTextAlignment(Qt.AlignCenter)
+
+            self.table_history.setItem(i, 0, it_date)
+            self.table_history.setItem(i, 1, it_da)
+            self.table_history.setItem(i, 2, it_dev)
+            self.table_history.setItem(i, 3, it_rem)
+            self.table_history.setItem(i, 4, it_ded)
+            self.table_history.setRowHeight(i, 26)
 
     def show_product_details(self):
         try:
@@ -541,9 +779,9 @@ class AddPaymentDialog(QDialog):
                 inventory_ids.append(self.target_to_inventory[target_id])
             elif self.v_data and self.v_data.get('items'):
                 inventory_ids = [it['item_id'] for it in self.v_data.get('items', []) if it.get('item_id')]
-            
+
             if not inventory_ids:
-                QMessageBox.information(self, "Détails Produit", "Aucun article en base n'est spécifiquement associé à ce versement ou dossier à vide.")
+                QMessageBox.information(self, "Détails Produit", "Aucun article associé.")
                 return
 
             details_text = ""
@@ -573,7 +811,7 @@ class AddPaymentDialog(QDialog):
                         details_text += f"▪️ Emplacement : {row['location_name'] or 'N/A'}\n"
                         details_text += f"▪️ Date d'entrée : {row['entry_date'] or 'N/A'}\n"
                         details_text += "────────────────────────────\n"
-            
+
             if details_text:
                 dlg = QMessageBox(self)
                 dlg.setWindowTitle("📋 Détails Techniques du Produit")
@@ -582,79 +820,105 @@ class AddPaymentDialog(QDialog):
                 dlg.setStyleSheet("QLabel { font-size: 14px; font-weight: bold; color: #2c3e50; }")
                 dlg.exec()
             else:
-                QMessageBox.information(self, "Détails Produit", "Détails introuvables en base de données pour l'article sélectionné.")
+                QMessageBox.information(self, "Détails Produit", "Détails introuvables en base de données.")
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Erreur lors du chargement des détails : {e}")
 
     def save_payment(self):
         try:
-            montant_da = self.inp_montant_da.value()
-            tpe_da = self.inp_tpe.value()
-            montant_euro = self.inp_montant_euro.value()
-            taux_change = self.inp_taux_change.value()
-            montant_dollar = self.inp_montant_dollar.value()
-            taux_change_dollar = self.inp_taux_change_dollar.value()
-            remise_da = self.inp_remise_da.value()
-            or_casse = self.inp_or_casse.value()
-            poids_deduit = self.inp_poids_deduit.value()
-            prix_gramme = self.inp_prix_gramme.value()
-            notes = self.inp_notes.text().strip()
-            
-            selected_item_id = self.combo_target.currentData()
+            method_idx = self.combo_method.currentIndex()
 
-            if montant_da < 0 or tpe_da < 0 or montant_euro < 0 or montant_dollar < 0 or or_casse < 0 or poids_deduit < 0:
+            cash = 0.0; tpe = 0.0; euro = 0.0; taux = 0.0; oc = 0.0; prix_g = 0.0
+            dollar = 0.0; taux_dollar = 0.0; remise_da = 0.0
+            montant_total_da = 0.0
+            poids_deduit = 0.0
+
+            if method_idx == 0:  # Dinar
+                cash = float(self.inp_cash.text() or 0)
+                tpe = float(self.inp_tpe.text() or 0)
+                montant_total_da = cash + tpe
+
+            elif method_idx == 1:  # Euro
+                euro = float(self.inp_euro.text() or 0)
+                taux = float(self.inp_taux_change.text() or 0)
+                montant_total_da = float(self.inp_euro_da.text() or 0)
+                if euro == 0 or montant_total_da == 0:
+                    QMessageBox.warning(self, "Erreur", "Le montant Euro et son équivalent en Dinar sont obligatoires.")
+                    return
+
+            elif method_idx == 2:  # Or cassé
+                oc = float(self.inp_oc.text() or 0)
+                prix_g = float(self.inp_prix_g_casse.text() or 0)
+                montant_total_da = float(self.inp_casse_da.text() or 0)
+                if oc == 0 or montant_total_da == 0:
+                    QMessageBox.warning(self, "Erreur", "Le poids d'Or Cassé et son équivalent en Dinar sont obligatoires.")
+                    return
+
+            elif method_idx == 3:  # Dollar
+                dollar = float(self.inp_dollar.text() or 0)
+                taux_dollar = float(self.inp_taux_change_dollar.text() or 0)
+                montant_total_da = float(self.inp_dollar_da.text() or 0)
+                if dollar == 0 or montant_total_da == 0:
+                    QMessageBox.warning(self, "Erreur", "Le montant Dollar et son équivalent en Dinar sont obligatoires.")
+                    return
+
+            try: remise_da = float(self.inp_remise_da.text() or 0)
+            except Exception: remise_da = 0.0
+
+            try: poids_deduit = float(self.inp_poids_deduit.text() or 0)
+            except Exception: poids_deduit = 0.0
+
+            if montant_total_da == 0 and remise_da == 0 and oc == 0:
+                QMessageBox.warning(self, "Erreur", "Veuillez entrer un montant payé, de l'or cassé ou une remise.")
+                return
+
+            notes = self.inp_notes.text().strip()
+            selected_item_id = self.combo_target.currentData()
+            montant_da_for_storage = cash if method_idx == 0 else montant_total_da
+
+            if any(value < 0 for value in (cash, tpe, euro, dollar, oc, poids_deduit, montant_total_da)):
                 if not notes:
                     QMessageBox.warning(
-                        self, "Note Obligatoire", 
+                        self,
+                        "Note Obligatoire",
                         "Vous saisissez une valeur négative (Sortie/Correction du dossier).\n\n"
-                        "Veuillez obligatoirement écrire une note explicative dans le champ 'Notes'.\n\n"
-                        "Exemples :\n"
-                        "- Remis en espèces au client\n"
-                        "- Transféré vers VRS-XXXXX\n"
-                        "- Erreur de saisie corrigée"
+                        "Veuillez obligatoirement écrire une note explicative dans le champ 'Notes'."
                     )
                     self.inp_notes.setFocus()
                     return
 
-            if montant_da == 0 and tpe_da == 0 and montant_euro == 0 and montant_dollar == 0 and or_casse == 0 and remise_da == 0:
-                QMessageBox.warning(self, "Erreur", "Veuillez entrer au moins un montant (DA/Euro/Dollar), de l'or cassé ou une remise.")
-                return
-
-            if poids_deduit == 0:
+            if poids_deduit == 0 and not self.is_versement_libre:
                 reply = QMessageBox.question(
-                    self, "Attention", "Le poids à déduire est 0g. Êtes-vous sûr de ne rien déduire du reste ?", 
+                    self, "Attention", "Le poids à déduire est 0g. Êtes-vous sûr de ne rien déduire du reste ?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
                 )
-                if reply == QMessageBox.StandardButton.No: return
+                if reply == QMessageBox.StandardButton.No:
+                    return
 
-            try:
-                success = self.manager.versements.add_payment(
-                    versement_id=self.versement_id,
-                    journee_id=self.journee_id,
-                    montant_da=montant_da,
-                    tpe_da=tpe_da,
-                    montant_euro=montant_euro,
-                    taux_change_euro=taux_change,
-                    or_casse_g=or_casse,
-                    poids_deduit_g=poids_deduit,
-                    prix_gramme_jour_da=prix_gramme,
-                    notes=notes,
-                    versement_item_id=selected_item_id,
-                    montant_dollar=montant_dollar,
-                    taux_change_dollar=taux_change_dollar,
-                    remise_da=remise_da
-                )
-            except TypeError:
-                success = self.manager.versements.add_payment(
-                    versement_id=self.versement_id, journee_id=self.journee_id, montant_da=montant_da,
-                    or_casse_g=or_casse, prix_gramme_jour_da=prix_gramme, notes=notes
-                )
+            success = self.manager.versements.add_payment(
+                versement_id=self.versement_id,
+                journee_id=self.journee_id,
+                montant_da=montant_da_for_storage,
+                tpe_da=tpe,
+                montant_euro=euro,
+                taux_change_euro=taux,
+                or_casse_g=oc,
+                poids_deduit_g=poids_deduit,
+                prix_gramme_jour_da=prix_g,
+                notes=notes,
+                versement_item_id=selected_item_id,
+                montant_dollar=dollar,
+                taux_change_dollar=taux_dollar,
+                remise_da=remise_da
+            )
 
             if success:
                 self.accept()
             else:
                 QMessageBox.critical(self, "Erreur", "Une erreur est survenue lors de l'enregistrement.")
-                
+
         except Exception as e:
+            logging.error(f"[AddPaymentDialog] Erreur save_payment: {e}")
             import traceback
             traceback.print_exc()
+            QMessageBox.critical(self, "Erreur", f"Une exception s'est produite: {e}")
